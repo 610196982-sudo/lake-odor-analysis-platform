@@ -1706,7 +1706,11 @@ def folium_map_to_html(folium_map) -> str:
     str
         完整可独立打开的 HTML 字符串。
     """
-    return folium_map.get_root().render()
+    html = folium_map.get_root().render()
+    # folium 默认从 cdn.jsdelivr.net 加载 Leaflet 等前端资源，该域名在国内常被
+    # 屏蔽/超时，导致地图整块空白。这里统一替换为可直连的 Fastly 镜像（路径完全一致）。
+    html = html.replace("https://cdn.jsdelivr.net/", "https://fastly.jsdelivr.net/")
+    return html
 
 
 # ============================================================================

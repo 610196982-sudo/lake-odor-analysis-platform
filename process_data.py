@@ -959,10 +959,12 @@ COLUMN_NAME_MAP: dict = {
     "点位（9月）": "采样点位",
     "点位（10月）": "采样点位",
     "点位（11月）": "采样点位",
+    "点位（12月）": "采样点位",
     "点位(5月)": "采样点位",
     "点位(6月)": "采样点位",
     "点位(3月)": "采样点位",
     "点位(4月)": "采样点位",
+    "点位(12月)": "采样点位",
     # 经度/纬度
     "经度": "经度",
     "lon": "经度",
@@ -1313,6 +1315,9 @@ POINT_LAKE_MAP: dict = {
     "太湖泽山":     "太湖",
     "太湖十四号灯标": "太湖",
     "漫山":         "太湖",
+    "太湖-漫山":     "太湖",
+    "胥湖心":       "太湖",
+    "太湖-胥湖心":   "太湖",
     "拖山":         "太湖",
     "椒山":         "太湖",
     "沙渚":         "太湖",
@@ -1320,6 +1325,9 @@ POINT_LAKE_MAP: dict = {
     # === 淀山湖 ===
     "淀山湖中":     "淀山湖",
     "淀山湖":       "淀山湖",
+    "淀山湖口-元荡": "淀山湖",
+    "淀山湖-元荡":   "淀山湖",
+    "元荡":         "淀山湖",
     # === 玄武湖 ===
     "玄武湖":       "玄武湖",
     # === 长荡湖 ===
@@ -1353,6 +1361,13 @@ POINT_LAKE_MAP: dict = {
     "淀山湖-出湖口": "淀山湖",
 }
 
+
+# 同一物理点位在不同月份/来源中写法不一的别名，统一为规范名（保证点位级分析连续）。
+# 例如：11月写「淀山湖口-元荡」、12月写「淀山湖-元荡」，实为同一元荡断面。
+POINT_NAME_ALIASES: dict = {
+    "淀山湖口-元荡": "淀山湖-元荡",
+}
+
 # 8 个实测采样断面的基准坐标（十进制，(纬度, 经度)）。
 # 用途：① GIS 地图无实测坐标时的兜底定位；② 源数据坐标填错时的纠偏基准。
 POINT_COORDS: dict = {
@@ -1364,6 +1379,10 @@ POINT_COORDS: dict = {
     "长荡湖":     (31.550000, 119.550000),   # 长荡湖（常州金坛）
     "南湖中心":   (30.760000, 120.760000),   # 南湖（嘉兴）
     "潜明水库":   (28.844975, 120.297794),   # 潜明水库（浙江缙云）
+    "漫山":       (31.230771, 120.274250),   # 太湖（苏州）
+    "胥湖心":     (31.169821, 120.404668),   # 太湖（胥湖心）
+    "淀山湖-元荡": (31.080710, 120.906541),  # 淀山湖（元荡）
+    "淀山湖口-元荡": (31.080710, 120.906541),  # 淀山湖（元荡，同淀山湖-元荡）
 }
 
 # 所有已知水体名称列表（动态从映射表提取 + 手动补充）
@@ -1529,6 +1548,27 @@ def _parse_numeric_cell(value) -> Optional[float]:
     if parsed is not None:
         return parsed
     return _parse_scientific_notation(value)
+
+
+def _split_lonlat_string(value):
+    """
+    拆分合并的「经纬度」字符串，如 "120.964237，31.117805" → (经度, 纬度)。
+
+    兼容中英文逗号、顿号、空格分隔；值为空或无法解析时返回 (None, None)。
+    """
+    import re
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return (None, None)
+    s = str(value).strip()
+    if not s:
+        return (None, None)
+    parts = [p for p in re.split(r'[，,、\s]+', s) if p]
+    if len(parts) >= 2:
+        try:
+            return (float(parts[0]), float(parts[1]))
+        except ValueError:
+            return (None, None)
+    return (None, None)
 
 
 def _parse_dms_to_decimal(dms_str: str) -> Optional[float]:
@@ -2046,6 +2086,16 @@ def smart_import(file_path: str, lake_name: str = "太湖") -> pd.DataFrame:
         for col in unmapped:
             result[str(col).strip()] = section_df[col]
 
+        # --- 合并「经纬度」列拆分：如 "120.964237，31.117805" → 经度/纬度 ---
+        if "经纬度" in result.columns:
+            _need_split = ("经度" not in result.columns
+                           or result["经度"].isna().all())
+            if _need_split:
+                _lonlat = result["经纬度"].apply(_split_lonlat_string)
+                result["经度"] = _lonlat.apply(lambda t: t[0])
+                result["纬度"] = _lonlat.apply(lambda t: t[1])
+            result = result.drop(columns=["经纬度"], errors="ignore")
+
         # --- 过滤全空行 ---
         # 剔除非关键字段全部为空的行（如纯分隔行）
         key_check_cols = [c for c in ["采样点位", "水温", "pH", "DO", "TN", "TP",
@@ -2112,6 +2162,13 @@ def smart_import(file_path: str, lake_name: str = "太湖") -> pd.DataFrame:
                 except (ValueError, TypeError):
                     pass
 
+        # --- 点位名称归一化：统一同一物理点位的不同写法 ---
+        if "采样点位" in result.columns:
+            result["采样点位"] = result["采样点位"].apply(
+                lambda p: POINT_NAME_ALIASES.get(str(p).strip(), p)
+                if pd.notna(p) else p
+            )
+
         # --- 点位→湖泊自动归属 ---
         if "采样点位" in result.columns:
             result["湖泊名称"] = result["采样点位"].apply(resolve_lake_from_point)
@@ -2163,12 +2220,7 @@ def smart_import(file_path: str, lake_name: str = "太湖") -> pd.DataFrame:
     # --- 时间维度：按采样月份生成月份标签（如「5月」「6月」），不再划分监测时段 ---
     result = assign_periods_by_month(result)
 
-    # --- 10 月为待检测（整月嗅味物质未出结果），不参与分析，直接剔除 ---
-    if "监测时段" in result.columns:
-        _before_drop = len(result)
-        result = result[result["监测时段"].astype(str).str.strip() != "10月"].copy()
-        if len(result) < _before_drop:
-            print(f"  [信息] 已剔除 10 月待检测数据（{_before_drop - len(result)} 条），不参与分析。")
+    # （10 月嗅味物质已出结果，不再剔除；如未来某月待检测，可在此按需处理）
 
     # --- 重新排序列 ---
     preferred_order = [
@@ -2625,7 +2677,7 @@ def interpolate_august_midpoint(
 
     if n_filled:
         print(f"  [信息] 8月插值：已填补 {n_filled} 个缺失值"
-              f"（7月↔9月中点，湖库={sorted(interp_lakes)}）。")
+              f"（7月至9月中点，湖库={sorted(interp_lakes)}）。")
     return result
 
 

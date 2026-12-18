@@ -110,6 +110,24 @@ RISK_THRESHOLDS: list = [
     (float("inf"), "🔴 严重风险"),
 ]
 
+# 风险分级标准的依据与可信度说明。
+# 用于预警页展示，让「标准从何而来、是否可靠」可追溯、可答辩：
+# 核心限值 10 ng/L 出自国家强制性标准 GB 5749-2022；4 / 20 ng/L 为工程预警分界。
+RISK_STANDARD_SOURCE: dict = {
+    "核心依据": "《生活饮用水卫生标准》GB 5749-2022——土臭素（Geosmin/GSM）与 "
+                "2-甲基异莰醇（2-MIB）限值均为 10 ng/L（国家强制性标准、法定限值）。",
+    "感官阈值": "文献报道的人体嗅觉阈值：土臭素约 4~10 ng/L、2-MIB 约 5~10 ng/L"
+                "（存在个体差异，阈值本身为范围而非精确值）。",
+    "富营养化分级": "叶绿素a 与营养盐分级参考 OECD 湖泊营养分级及 "
+                    "GB 3838-2002《地表水环境质量标准》湖库标准。",
+    "分级方式": "以 10 ng/L（国标限值）为「中等/高风险」分界；4 ng/L（感官阈值下限）"
+                "为「低/中」分界；20 ng/L（2 倍限值）为「高/严重」分界。",
+    "可信度": "10 ng/L 为法定限值，可信度最高；4 ng/L、20 ng/L 为工程预警分界"
+              "（非强制限值），用于在超标前留出预警余量。",
+    "适用声明": "本平台面向湖库水源预警，将饮用水标准「从严」参考应用；预测浓度由"
+                "经验公式/小样本回归估算，存在不确定性，风险等级属参考预警，建议结合实测复核。",
+}
+
 # 风险预警模型使用的核心指标（9 项）及其固定顺序。
 # 该顺序必须与 predict_odor_risk 的 9 个输入参数（water_temp, ph, do_val,
 # turbidity, tn, tp, nh3n, codmn, chl_a）一一对应。训练与预测共用同一顺序，
@@ -204,6 +222,9 @@ def run_correlation_analysis(
 
             if len(x) < 3:
                 continue
+            # 跳过常数列，避免 pearsonr 对常量输入报 ConstantInputWarning。
+            if np.unique(x).size < 2 or np.unique(y).size < 2:
+                continue
 
             if method == "pearson":
                 corr_func = pearsonr
@@ -230,7 +251,7 @@ def run_correlation_analysis(
 
             results.append({
                 "目标变量": target,
-                "预测变量": predictor,
+                "驱动因子": predictor,
                 "相关系数": round(float(corr_coef), 4),
                 "p值": round(float(p_value), 6) if not pd.isna(p_value) else np.nan,
                 "显著性": significance,
@@ -243,6 +264,63 @@ def run_correlation_analysis(
         result_df = result_df.sort_values("|相关系数|", ascending=False).drop(columns=["|相关系数|"])
 
     return result_df.reset_index(drop=True)
+
+
+def select_significant_features(
+    df: pd.DataFrame,
+    target_col: str,
+    predictor_cols: List[str],
+    p_threshold: float = 0.05,
+    min_features: int = 2,
+) -> Tuple[List[str], List[str]]:
+    """
+    自动筛选驱动因子，返回 (最终选用因子, 其中真正显著(p<p_threshold)的因子)。
+
+    用于小样本建模前的特征降维：优先取与目标变量显著相关（Pearson，p<p_threshold）
+    的因子；显著因子不足 min_features 个时，回退为按 |相关系数| 取前 min_features 个
+    （此时返回的第二个列表会短于 min_features，调用方可据此提示"非显著"）。
+
+    参数
+    ----
+    df : pd.DataFrame
+        监测数据集。
+    target_col : str
+        目标变量列名（如 GSM / 2-MIB）。
+    predictor_cols : List[str]
+        候选驱动因子列名列表。
+    p_threshold : float
+        显著性阈值，默认 0.05。
+    min_features : int
+        最少保留的因子数（用于回退），默认 2。
+
+    返回
+    ----
+    Tuple[List[str], List[str]]
+        (最终选用因子, 其中真正显著相关(p<p_threshold)的因子)。
+    """
+    from scipy.stats import pearsonr
+
+    scored = []
+    for c in predictor_cols:
+        sub = df[[target_col, c]].dropna()
+        if len(sub) < 3:
+            continue
+        # 跳过常数列（如某湖内某因子恒为定值），否则 pearsonr 会报 ConstantInputWarning。
+        if sub[target_col].nunique() < 2 or sub[c].nunique() < 2:
+            continue
+        r, p = pearsonr(sub[target_col].astype(float), sub[c].astype(float))
+        scored.append((c, abs(r), p))
+
+    if not scored:
+        return predictor_cols[:min_features], []
+
+    scored.sort(key=lambda x: -x[1])
+
+    significant = [c for c, _, p in scored if p < p_threshold]
+    if len(significant) >= min_features:
+        return significant, significant
+
+    return [c for c, _, _ in scored[:min_features]], significant
 
 
 def _prepare_model_data(
@@ -301,10 +379,14 @@ def build_linear_regression_model(
     predictor_cols: List[str],
     test_size: float = 0.2,
     random_state: int = 42,
-    standardize: bool = True
+    standardize: bool = True,
+    alpha: float = 1.0,
 ) -> Dict[str, Any]:
     """
-    构建多元线性回归模型，量化各环境因子对嗅味物质的驱动贡献。
+    构建岭回归（Ridge 线性回归）模型，量化各环境因子对嗅味物质的驱动贡献。
+
+    小样本 + 多共线因子场景下，岭回归通过 L2 正则化抑制回归系数爆炸，
+    显著改善交叉验证的稳定性（普通线性回归 R² 可能跌至大幅负值）。
 
     参数
     ----
@@ -328,7 +410,7 @@ def build_linear_regression_model(
     """
     from sklearn.model_selection import train_test_split
     from sklearn.preprocessing import StandardScaler
-    from sklearn.linear_model import LinearRegression
+    from sklearn.linear_model import Ridge
     from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error
 
     _validate_df(df)
@@ -354,7 +436,7 @@ def build_linear_regression_model(
         X_train_scaled = X_train
         X_test_scaled = X_test
 
-    model = LinearRegression()
+    model = Ridge(alpha=alpha)
     model.fit(X_train_scaled, y_train)
 
     y_train_pred = model.predict(X_train_scaled)
@@ -364,9 +446,10 @@ def build_linear_regression_model(
     sorted_coefs = sorted(coefficients.items(), key=lambda kv: abs(kv[1]), reverse=True)
 
     result: Dict[str, Any] = {
-        "模型类型": "多元线性回归",
+        "模型类型": "岭回归（Ridge 线性回归）",
         "目标变量": target_col,
         "预测变量": predictor_cols,
+        "正则化强度α": round(alpha, 4),
         "截距": round(float(model.intercept_), 4),
         "回归系数": {k: round(v, 4) for k, v in coefficients.items()},
         "系数排序": [(k, round(v, 4)) for k, v in sorted_coefs],
@@ -841,10 +924,16 @@ def run_anova_analysis(
 
     group_data_list: list = []
     group_stats: dict = {}
+    excluded_groups: list = []
     for grp_name in groups:
         grp_values = df.loc[df[group_col] == grp_name, value_col].dropna().values
         if len(grp_values) < 3:
-            raise ValueError(f"分组 '{grp_name}' 有效样本量不足（{len(grp_values)} < 3）。")
+            # 样本量不足的分组直接剔除并在结果中注明，避免因个别分组缺数据而整体报错。
+            excluded_groups.append({
+                "分组": str(grp_name),
+                "有效样本量": int(len(grp_values)),
+            })
+            continue
         group_data_list.append(grp_values)
         group_stats[str(grp_name)] = {
             "样本量": int(len(grp_values)),
@@ -853,6 +942,19 @@ def run_anova_analysis(
             "最小值": round(float(np.min(grp_values)), 3),
             "最大值": round(float(np.max(grp_values)), 3),
         }
+
+    if len(group_data_list) < 2:
+        _excl = "、".join(g["分组"] for g in excluded_groups) if excluded_groups else "无"
+        raise ValueError(
+            f"剔除有效样本量<3 的分组后，剩余 {len(group_data_list)} 个分组（需 ≥2），"
+            f"无法进行方差分析。被剔除分组：{_excl}"
+        )
+    if excluded_groups:
+        print(
+            "  [信息] 方差分析：已剔除有效样本量<3 的分组："
+            + "、".join(g["分组"] for g in excluded_groups)
+            + "。"
+        )
 
     f_stat, anova_p = f_oneway(*group_data_list)
     h_stat, kw_p = kruskal(*group_data_list)
@@ -877,6 +979,7 @@ def run_anova_analysis(
         "KruskalWallis_p值": round(float(kw_p), 6),
         "KruskalWallis显著性": _sig_label(kw_p),
         "分组描述统计": group_stats,
+        "剔除分组": excluded_groups,
     }
     return result
 
@@ -890,7 +993,8 @@ def evaluate_model_cv(
     target_col: str,
     predictor_cols: List[str],
     cv_folds: int = 5,
-    random_state: int = 42
+    random_state: int = 42,
+    alpha: float = 1.0,
 ) -> Dict[str, Any]:
     """
     执行 K 折交叉验证，评估线性回归模型的稳健性和泛化能力。
@@ -914,7 +1018,7 @@ def evaluate_model_cv(
         包含各折 R² 得分、平均 R² 和标准差等信息的字典。
     """
     from sklearn.preprocessing import StandardScaler
-    from sklearn.linear_model import LinearRegression
+    from sklearn.linear_model import Ridge
     from sklearn.model_selection import cross_val_score
 
     _validate_df(df)
@@ -933,12 +1037,14 @@ def evaluate_model_cv(
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(X)
 
-    model = LinearRegression()
+    model = Ridge(alpha=alpha)
     r2_scores = cross_val_score(model, X_scaled, y, cv=cv_folds, scoring="r2")
     neg_mse_scores = cross_val_score(model, X_scaled, y, cv=cv_folds, scoring="neg_mean_squared_error")
     rmse_scores = np.sqrt(-neg_mse_scores)
 
     result: Dict[str, Any] = {
+        "模型类型": "岭回归（Ridge）",
+        "正则化强度α": round(alpha, 4),
         "交叉验证折数": cv_folds,
         "各折R2得分": [round(float(s), 4) for s in r2_scores],
         "平均R2": round(float(r2_scores.mean()), 4),

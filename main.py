@@ -34,7 +34,7 @@ import os
 # ============================================================================
 
 st.set_page_config(
-    page_title="湖库水体嗅味污染多维分析平台 V1.0",
+    page_title="湖库水体嗅味污染监测-预警平台",
     page_icon="🔬",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -47,14 +47,14 @@ st.set_page_config(
 # 确保当前目录在 Python 搜索路径中
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from data_mock import (
-    generate_full_mock_dataset,
-    export_dataset_to_csv,
-    get_dataset_summary,
-    LAKE_NAMES,
-    SAMPLING_POINTS,
-    HYDROLOGICAL_PERIODS,
-)
+# Windows 控制台默认 GBK，含 "↔" 等非 GBK 字符的 print 会抛 UnicodeEncodeError；
+# 统一 stdout/stderr 为 UTF-8，避免本地运行与打包 exe 崩溃。
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 from process_data import (
     load_dataset_from_csv,
     load_dataset_from_excel,
@@ -63,18 +63,11 @@ from process_data import (
     aggregate_by_group,
     normalize_columns,
     smart_import,
-    assign_periods_by_month,
     DRIVER_COLUMNS,
 )
 from visualize import (
     plot_temporal_trend,
-    plot_boxplot_comparison,
-    plot_correlation_heatmap,
-    plot_scatter_with_regression,
-    plot_multi_panel_dashboard,
-    plot_bar_comparison,
     plot_gis_map,
-    plot_dual_axis,
     is_plotly_figure,
     is_folium_map,
     folium_map_to_html,
@@ -83,6 +76,7 @@ from visualize import (
 )
 from model import (
     run_correlation_analysis,
+    select_significant_features,
     build_linear_regression_model,
     analyze_feature_importance_rf,
     predict_odor_risk,
@@ -91,6 +85,7 @@ from model import (
     evaluate_model_cv,
     diagnose_indicators,
     RISK_LEVELS,
+    RISK_STANDARD_SOURCE,
 )
 
 
@@ -190,6 +185,105 @@ def apply_custom_css() -> None:
             border-left: 3px solid #0e7490;
             padding-left: 14px;
             margin: 28px 0 14px 0;
+        }
+
+        /* 项目背景 */
+        .bg-intro {
+            background: #f7fbfa;
+            border: 1px solid #e3e8e6;
+            border-radius: 8px;
+            padding: 14px 18px;
+            margin: 0 0 14px 0;
+            color: #475569;
+            line-height: 1.9;
+            font-size: 0.9rem;
+            text-align: justify;
+        }
+        .bg-card {
+            background: #ffffff;
+            border: 1px solid #d7e8e6;
+            border-top: 3px solid #0e7490;
+            border-radius: 10px;
+            padding: 16px 16px;
+            min-height: 138px;
+            text-align: center;
+            box-shadow: 0 2px 6px rgba(14, 116, 144, 0.06);
+        }
+        .bg-card .bg-icon {
+            font-size: 1.5rem;
+            margin-bottom: 6px;
+        }
+        .bg-card .bg-title {
+            font-weight: 700;
+            color: #16425b;
+            font-size: 0.95rem;
+            margin-bottom: 6px;
+        }
+        .bg-card .bg-text {
+            color: #64748b;
+            font-size: 0.8rem;
+            line-height: 1.6;
+            text-align: justify;
+        }
+
+        /* 技术路线图（分支流程图） */
+        .roadmap {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 6px 0 0 0;
+        }
+        .rm-stage-label {
+            width: 100%;
+            max-width: 900px;
+            text-align: center;
+            font-weight: 700;
+            color: #16425b;
+            font-size: 0.88rem;
+            letter-spacing: 2px;
+            margin: 2px 0 8px 0;
+            padding: 4px 0;
+            background: #f2f8f7;
+            border: 1px solid #e3e8e6;
+            border-radius: 6px;
+        }
+        .rm-row {
+            display: flex;
+            gap: 12px;
+            width: 100%;
+            max-width: 900px;
+        }
+        .rm-box {
+            flex: 1 1 0;
+            background: #ffffff;
+            border: 1px solid #d7e8e6;
+            border-top: 3px solid #0e7490;
+            border-radius: 10px;
+            padding: 12px 16px;
+            text-align: center;
+            box-shadow: 0 2px 6px rgba(14, 116, 144, 0.05);
+        }
+        .rm-box.rm-full {
+            width: 100%;
+            max-width: 900px;
+            flex: none;
+        }
+        .rm-box .rm-title {
+            font-weight: 700;
+            font-size: 0.9rem;
+            margin-bottom: 6px;
+            letter-spacing: 1px;
+        }
+        .rm-box .rm-items {
+            color: #475569;
+            font-size: 0.8rem;
+            line-height: 1.7;
+        }
+        .rm-arrow {
+            color: #9db8b8;
+            font-size: 1.1rem;
+            line-height: 1.4;
+            margin: 0;
         }
 
         /* 信息框 */
@@ -413,11 +507,12 @@ def apply_custom_css() -> None:
             margin-bottom: 6px;
         }
         .sidebar-brand-title {
-            font-size: 2.0rem;
+            font-size: 1.1rem;
             font-weight: 700;
             color: #16425b;
             margin: 0;
             letter-spacing: 0.5px;
+            line-height: 1.4;
         }
         .sidebar-brand-sub {
             font-size: 0.95rem;
@@ -547,95 +642,110 @@ def render_home_page() -> None:
     # --- Hero 区域（顶部 Banner） ---
     st.markdown(
         '<div class="hero-banner">'
-        '<div class="main-title">湖库水体嗅味污染多维分析平台</div>'
+        '<div class="main-title">湖库水体嗅味污染监测-预警平台</div>'
         '<p class="sub-title">'
         '基于多源环境理化指标 · 驱动因子识别 · 风险智能预警</p>'
         '</div>',
         unsafe_allow_html=True,
     )
 
-    # --- 实时数据状态仪表盘 ---
-    st.markdown('<div class="module-title">数据概览</div>', unsafe_allow_html=True)
-
-    df = st.session_state.get("main_dataset")
-    cleaned = st.session_state.get("main_dataset")
-
-    if df is not None:
-        # 有数据时展示实时统计
-        sites = df["采样点位"].nunique() if "采样点位" in df.columns else len(df)
-        numeric_cols = df.select_dtypes(include=["float64", "int64"]).columns
-        param_count = len(numeric_cols)
-        has_odor = (
-            "GSM" in df.columns and not df["GSM"].isna().all()
-        ) or (
-            "2-MIB" in df.columns and not df["2-MIB"].isna().all()
-        )
-        lake_list = df["湖泊名称"].unique().tolist() if "湖泊名称" in df.columns else ["—"]
-
-        s1, s2, s3, s4 = st.columns(4)
-        with s1:
+    # --- 项目背景 ---
+    st.markdown('<div class="module-title">项目背景</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="bg-intro">'
+        '长三角地区湖库水系密集，水体富营养化及季节性藻类水华引发的嗅味问题突出。'
+        '本项目选取长三角 6 个典型湖库（太湖、淀山湖、玄武湖、长荡湖、南湖、潜明水库）'
+        '共 8 个监测断面，按月开展原位监测与实验室检测，系统测定现场理化指标'
+        '（水温、pH、溶解氧、电导率、氧化还原电位、浊度）及嗅味物质'
+        '（土臭素 GSM、2-甲基异莰醇 2-MIB）、营养盐与藻类指标。'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+    bg_cols = st.columns(3)
+    bg_items = [
+        ("🎯", "研究对象",
+         "长三角 6 个典型湖库、8 个监测断面，覆盖浅水风浪湖泊、城市湖泊与深水水库。"),
+        ("🧪", "监测体系",
+         "现场理化指标 + 实验室嗅味物质（HS-SPME-GC-MS）、营养盐与藻类联合测定。"),
+        ("🛡️", "平台目标",
+         "揭示嗅味物质时空分布、识别关键驱动因子、对嗅味超标风险分级预警。"),
+    ]
+    for col, (icon, title, desc) in zip(bg_cols, bg_items):
+        with col:
             st.markdown(
-                f'<div class="stat-card">'
-                f'<div class="stat-value">{len(df):,}</div>'
-                f'<div class="stat-label">监测记录</div></div>',
-                unsafe_allow_html=True,
-            )
-        with s2:
-            st.markdown(
-                f'<div class="stat-card">'
-                f'<div class="stat-value">{sites}</div>'
-                f'<div class="stat-label">采样点位</div></div>',
-                unsafe_allow_html=True,
-            )
-        with s3:
-            st.markdown(
-                f'<div class="stat-card">'
-                f'<div class="stat-value">{param_count}</div>'
-                f'<div class="stat-label">监测指标</div></div>',
-                unsafe_allow_html=True,
-            )
-        with s4:
-            odor_status = "已收录" if has_odor else "待补充"
-            st.markdown(
-                f'<div class="stat-card">'
-                f'<div class="stat-value" style="font-size:1.3rem;">{odor_status}</div>'
-                f'<div class="stat-label">嗅味物质 GSM / 2-MIB</div></div>',
+                f'<div class="bg-card">'
+                f'<div class="bg-icon">{icon}</div>'
+                f'<div class="bg-title">{title}</div>'
+                f'<div class="bg-text">{desc}</div>'
+                f'</div>',
                 unsafe_allow_html=True,
             )
 
-        st.caption(
-            f"当前数据来源：{st.session_state.get('data_source', '—')}"
-            f"  |  研究水体：{'、'.join(lake_list)}"
-        )
-    else:
-        # 无数据时展示占位
-        s1, s2, s3, s4 = st.columns(4)
-        for col, label in zip(
-            [s1, s2, s3, s4],
-            ["监测记录", "采样点位", "监测指标", "嗅味物质"]
-        ):
-            with col:
-                st.markdown(
-                    f'<div class="stat-card">'
-                    f'<div class="stat-value stat-empty">--</div>'
-                    f'<div class="stat-label">{label}</div></div>',
-                    unsafe_allow_html=True,
-                )
-        st.markdown(
-            '<div class="info-callout">'
-            '<span class="info-callout-icon">ℹ️</span>'
-            '<span>尚未导入数据。请通过左侧导航进入「数据导入」上传您的监测数据。</span>'
-            '</div>',
-            unsafe_allow_html=True,
-        )
+    # --- 技术路线图 ---
+    st.markdown('<div class="module-title">技术路线</div>', unsafe_allow_html=True)
+
+    _rm = []
+    _rm.append(
+        '<div class="rm-box rm-full" style="border-top-color:#16425b;">'
+        '<div class="rm-title" style="color:#16425b;">研究对象</div>'
+        '<div class="rm-items">长三角 6 个典型湖库 · 8 个监测断面'
+        '（太湖、淀山湖、玄武湖、长荡湖、南湖、潜明水库）</div>'
+        '</div>'
+    )
+    _rm.append('<div class="rm-arrow">▼</div>')
+
+    _rm.append('<div class="rm-stage-label">多源数据采集</div>')
+    _rm.append(
+        '<div class="rm-row">'
+        '<div class="rm-box" style="border-top-color:#66c2a5;">'
+        '<div class="rm-title" style="color:#66c2a5;">现场监测</div>'
+        '<div class="rm-items">水温 · pH · 溶解氧<br>电导率 · ORP · 浊度</div>'
+        '</div>'
+        '<div class="rm-box" style="border-top-color:#8da0cb;">'
+        '<div class="rm-title" style="color:#8da0cb;">实验室检测</div>'
+        '<div class="rm-items">嗅味物质 GSM · 2-MIB<br>营养盐 · 叶绿素a · 藻密度</div>'
+        '</div>'
+        '<div class="rm-box" style="border-top-color:#fc8d62;">'
+        '<div class="rm-title" style="color:#fc8d62;">地理信息</div>'
+        '<div class="rm-items">点位经纬度<br>多底图 GIS</div>'
+        '</div>'
+        '</div>'
+    )
+    _rm.append('<div class="rm-arrow">▼</div>')
+
+    _rm.append(
+        '<div class="rm-box rm-full" style="border-top-color:#0e7490;">'
+        '<div class="rm-title" style="color:#0e7490;">数据预处理</div>'
+        '<div class="rm-items">低于检出限处理 · 异常值/缺失值处理</div>'
+        '</div>'
+    )
+    _rm.append('<div class="rm-arrow">▼</div>')
+
+    _rm.append('<div class="rm-stage-label">特征分析</div>')
+    _rm.append(
+        '<div class="rm-row">'
+        '<div class="rm-box" style="border-top-color:#e78ac3;">'
+        '<div class="rm-title" style="color:#e78ac3;">时空分布特征</div>'
+        '<div class="rm-items">GIS 空间分布<br>时间趋势</div>'
+        '</div>'
+        '<div class="rm-box" style="border-top-color:#a6d854;">'
+        '<div class="rm-title" style="color:#a6d854;">驱动因子识别</div>'
+        '<div class="rm-items">相关性分析<br>随机森林特征重要性</div>'
+        '</div>'
+        '</div>'
+    )
+    _rm.append('<div class="rm-arrow">▼</div>')
+
+    _rm.append(
+        '<div class="rm-box rm-full" style="border-top-color:#16425b;">'
+        '<div class="rm-title" style="color:#16425b;">建模与风险预警</div>'
+        '<div class="rm-items">回归 / 随机森林建模 · SHAP 可解释性 · 嗅味风险分级预警</div>'
+        '</div>'
+    )
+    st.markdown('<div class="roadmap">' + ''.join(_rm) + '</div>', unsafe_allow_html=True)
 
     # --- 功能模块（可点击跳转） ---
     st.markdown('<div class="module-title">核心功能</div>', unsafe_allow_html=True)
-    st.markdown(
-        '<p style="color:#64748b;font-size:0.82rem;margin-top:-6px;">'
-        '点击卡片即可进入对应功能页面。</p>',
-        unsafe_allow_html=True,
-    )
 
     modules = [
         {"name": "数据导入", "icon": ":material/upload:"},
@@ -656,29 +766,6 @@ def render_home_page() -> None:
                 ):
                     st.session_state["current_page"] = mod["name"]
                     st.rerun()
-
-    # --- 分析工作流（水平步骤条） ---
-    st.markdown('<div class="module-title">分析流程</div>', unsafe_allow_html=True)
-
-    steps = [
-        ("数据导入", "上传与解析"),
-        ("数据验证", "清洗与校验"),
-        ("特征可视化", "时空分布"),
-        ("因子建模", "相关性 · 重要性"),
-        ("风险预警", "分级 · 建议"),
-    ]
-    workflow_html = '<div class="workflow">'
-    for i, (step, sub) in enumerate(steps):
-        workflow_html += (
-            f'<div class="workflow-step">'
-            f'<div class="step-num">{i + 1}</div>'
-            f'<div class="step-text">{step}</div>'
-            f'<div class="step-sub">{sub}</div>'
-            f'</div>'
-        )
-    workflow_html += '</div>'
-
-    st.markdown(workflow_html, unsafe_allow_html=True)
 
     # --- 技术栈 ---
     st.markdown('<div class="module-title">技术架构</div>', unsafe_allow_html=True)
@@ -703,7 +790,7 @@ def render_home_page() -> None:
     # --- 页脚 ---
     st.markdown(
         '<div class="footer">'
-        'Lake Water Quality & Odor Analysis Platform  ·  Python + Streamlit'
+        'Lake Odor Monitoring & Early-warning Platform  ·  Python + Streamlit'
         '</div>',
         unsafe_allow_html=True,
     )
@@ -722,132 +809,83 @@ def render_data_import_page() -> None:
         unsafe_allow_html=True,
     )
 
-    # --- 数据导入方式选择 ---
-    st.markdown('<div class="module-title">步骤一：选择数据来源</div>', unsafe_allow_html=True)
-
-    data_option = st.radio(
-        "请选择数据导入方式：",
-        ["使用系统内置模拟数据（快速体验）", "上传本地数据文件（自动识别格式）"],
-        horizontal=True,
-        help="上传模式支持 CSV、Excel、TXT、TSV、DAT、JSON 等多种格式，系统自动识别。",
-    )
+    # --- 上传本地数据文件 ---
+    st.markdown('<div class="module-title">步骤一：上传数据文件</div>', unsafe_allow_html=True)
 
     df = None
 
-    if data_option.startswith("使用系统内置模拟数据"):
-        # --- 使用内置模拟数据 ---
-        col1, col2 = st.columns(2)
-        with col1:
-            samples_count = st.slider(
-                "模拟数据量（每点位/监测时段）",
-                min_value=5,
-                max_value=50,
-                value=15,
-                step=5,
-                help="数值越大数据越丰富。推荐 15~20。",
-            )
-        with col2:
-            random_seed = st.number_input(
-                "随机种子（保证结果可复现）",
-                min_value=1,
-                max_value=9999,
-                value=42,
-            )
+    st.markdown(
+        '<div class="info-box">'
+        '<b>支持的文件格式：</b>'
+        'CSV（逗号分隔）、TSV/TXT/DAT（制表符分隔）、Excel（.xlsx/.xls）、JSON'
+        '<br><b>自动识别：</b>编码、分隔符、多段数据拆分、低于检出限(＜)解析、'
+        '度分秒坐标转换、列名智能映射、点位→湖泊自动归属'
+        '</div>',
+        unsafe_allow_html=True,
+    )
 
-        if st.button("生成模拟监测数据", type="primary", use_container_width=True):
-            with st.spinner("正在生成模拟数据..."):
-                df = generate_full_mock_dataset(
-                    samples_per_period=samples_count,
-                    random_seed=random_seed,
-                )
-                # 将模拟数据的「监测时段」统一改写为月份标签（如「5月」「6月」）
-                df = assign_periods_by_month(df)
-                st.session_state["main_dataset"] = df
-                st.session_state["data_source"] = (
-                    f"内置模拟数据（{samples_count} 条/点位/监测时段，种子={random_seed}）"
-                )
+    uploaded_file = st.file_uploader(
+        "拖拽或点击选择数据文件",
+        type=None,  # 不限制扩展名
+        accept_multiple_files=False,
+        help="支持 CSV / TSV / TXT / DAT / Excel / JSON 等，由内容自动识别格式。"
+             "系统将自动识别各监测点位所属的湖泊/水库。",
+        label_visibility="collapsed",
+    )
+
+    if uploaded_file is not None:
+        try:
+            # 保存到临时文件
+            tmp_path = f"_tmp_upload_{uploaded_file.name}"
+            with open(tmp_path, "wb") as f:
+                f.write(uploaded_file.getbuffer())
+
+            # 万能智能导入（湖泊名称自动识别）
+            df = smart_import(tmp_path)
+            os.remove(tmp_path)
+
+            st.session_state["main_dataset"] = df
+            st.session_state["data_source"] = f"上传文件：{uploaded_file.name}"
+
+            # 显示导入详情
+            format_info = ""
+            ext = uploaded_file.name.rsplit(".", 1)[-1].upper() if "." in uploaded_file.name else "未知"
+            format_info = f"检测格式：{ext}"
+
+            has_odor = (
+                "GSM" in df.columns and not df["GSM"].isna().all()
+            ) or (
+                "2-MIB" in df.columns and not df["2-MIB"].isna().all()
+            )
 
             st.markdown(
                 f'<div class="success-box">'
-                f'数据生成成功——共 <b>{len(df)}</b> 条记录，'
-                f'<b>{len(df.columns)}</b> 个字段。</div>',
+                f'文件导入成功——<b>{uploaded_file.name}</b> | '
+                f'{format_info} | 共 <b>{len(df)}</b> 个样品记录，<b>{len(df.columns)}</b> 个字段'
+                f'{" | ✅ 含嗅味数据" if has_odor else " | ⚠️ 无嗅味数据（不影响其他分析）"}'
+                f'</div>',
                 unsafe_allow_html=True,
             )
 
-    else:
-        # --- 上传任意格式文件 ---
-        st.markdown(
-            '<div class="info-box">'
-            '<b>支持的文件格式：</b>'
-            'CSV（逗号分隔）、TSV/TXT/DAT（制表符分隔）、Excel（.xlsx/.xls）、JSON'
-            '<br><b>自动识别：</b>编码、分隔符、多段数据拆分、低于检出限(＜)解析、'
-            '度分秒坐标转换、列名智能映射、点位→湖泊自动归属'
-            '</div>',
-            unsafe_allow_html=True,
-        )
+            # 列映射报告
+            with st.expander("查看列名映射详情"):
+                st.caption("系统自动识别的指标及其映射关系：")
+                mapped_info = []
+                expected = ["DO", "pH", "浊度", "TN", "TP", "NH3-N", "CODMn", "叶绿素a", "GSM", "2-MIB", "水温"]
+                for col in expected:
+                    if col in df.columns:
+                        val = "✅ 已识别" if not df[col].isna().all() else "⚠️ 已识别（数据为空）"
+                        mapped_info.append({"标准字段": col, "状态": val})
+                for col in df.columns:
+                    if col not in expected + ["湖泊名称", "采样点位", "监测时段", "采样日期", "经度", "纬度"]:
+                        mapped_info.append({"标准字段": col, "状态": "📎 保留原始列"})
+                st.dataframe(pd.DataFrame(mapped_info), use_container_width=True)
 
-        uploaded_file = st.file_uploader(
-            "拖拽或点击选择数据文件",
-            type=None,  # 不限制扩展名
-            accept_multiple_files=False,
-            help="支持 CSV / TSV / TXT / DAT / Excel / JSON 等，由内容自动识别格式。"
-                 "系统将自动识别各监测点位所属的湖泊/水库。",
-            label_visibility="collapsed",
-        )
-
-        if uploaded_file is not None:
-            try:
-                # 保存到临时文件
-                tmp_path = f"_tmp_upload_{uploaded_file.name}"
-                with open(tmp_path, "wb") as f:
-                    f.write(uploaded_file.getbuffer())
-
-                # 万能智能导入（湖泊名称自动识别）
-                df = smart_import(tmp_path)
-                os.remove(tmp_path)
-
-                st.session_state["main_dataset"] = df
-                st.session_state["data_source"] = f"上传文件：{uploaded_file.name}"
-
-                # 显示导入详情
-                format_info = ""
-                ext = uploaded_file.name.rsplit(".", 1)[-1].upper() if "." in uploaded_file.name else "未知"
-                format_info = f"检测格式：{ext}"
-
-                has_odor = (
-                    "GSM" in df.columns and not df["GSM"].isna().all()
-                ) or (
-                    "2-MIB" in df.columns and not df["2-MIB"].isna().all()
-                )
-
-                st.markdown(
-                    f'<div class="success-box">'
-                    f'文件导入成功——<b>{uploaded_file.name}</b> | '
-                    f'{format_info} | 共 <b>{len(df)}</b> 条记录，<b>{len(df.columns)}</b> 个字段'
-                    f'{" | ✅ 含嗅味数据" if has_odor else " | ⚠️ 无嗅味数据（不影响其他分析）"}'
-                    f'</div>',
-                    unsafe_allow_html=True,
-                )
-
-                # 列映射报告
-                with st.expander("查看列名映射详情"):
-                    st.caption("系统自动识别的指标及其映射关系：")
-                    mapped_info = []
-                    expected = ["DO", "pH", "浊度", "TN", "TP", "NH3-N", "CODMn", "叶绿素a", "GSM", "2-MIB", "水温"]
-                    for col in expected:
-                        if col in df.columns:
-                            val = "✅ 已识别" if not df[col].isna().all() else "⚠️ 已识别（数据为空）"
-                            mapped_info.append({"标准字段": col, "状态": val})
-                    for col in df.columns:
-                        if col not in expected + ["湖泊名称", "采样点位", "监测时段", "采样日期", "经度", "纬度"]:
-                            mapped_info.append({"标准字段": col, "状态": "📎 保留原始列"})
-                    st.dataframe(pd.DataFrame(mapped_info), use_container_width=True)
-
-            except Exception as e:
-                st.markdown(
-                    f'<div class="error-box">文件读取失败：{e}</div>',
-                    unsafe_allow_html=True,
-                )
+        except Exception as e:
+            st.markdown(
+                f'<div class="error-box">文件读取失败：{e}</div>',
+                unsafe_allow_html=True,
+            )
 
     # --- 如果已有数据，显示数据预览和清洗选项 ---
     if st.session_state["main_dataset"] is not None:
@@ -856,29 +894,20 @@ def render_data_import_page() -> None:
         st.markdown('<div class="module-title">步骤二：数据总览</div>', unsafe_allow_html=True)
 
         # 数据基本信息
-        col_a, col_b, col_c, col_d = st.columns(4)
+        col_a, col_b, col_c = st.columns(3)
         with col_a:
-            st.metric("📋 记录总数", f"{len(df)} 条")
+            st.metric("📋 样品总数", f"{len(df)} 个")
         with col_b:
-            st.metric("📊 字段数量", f"{len(df.columns)} 个")
+            st.metric("📊 样品指标", f"{len(df.columns)} 个")
         with col_c:
             missing_total = int(df.isna().sum().sum())
             st.metric("❓ 缺失值总数", f"{missing_total} 个")
-        with col_d:
-            st.metric("📂 数据来源", st.session_state["data_source"])
 
-        # 数据表格预览
+        # 数据表格预览（序号从 1 开始）
         st.markdown("**数据预览（前 10 行）：**")
-        st.dataframe(df.head(10), use_container_width=True)
-
-        # 各列统计信息
-        with st.expander("📊 查看各数值指标的描述性统计"):
-            numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
-            if numeric_cols:
-                st.dataframe(
-                    df[numeric_cols].describe().round(3),
-                    use_container_width=True,
-                )
+        preview_df = df.head(10).reset_index(drop=True)
+        preview_df.index = preview_df.index + 1
+        st.dataframe(preview_df, use_container_width=True)
 
         # --- 数据验证与概览 ---
         st.markdown('<div class="module-title">步骤三：数据验证</div>', unsafe_allow_html=True)
@@ -925,32 +954,44 @@ def render_data_import_page() -> None:
                 hide_index=True,
             )
 
-        # --- 数据导出 ---
-        st.markdown('<div class="module-title">步骤四：导出数据</div>', unsafe_allow_html=True)
-        import io as _io
-        col_csv, col_xlsx = st.columns(2)
-        with col_csv:
-            st.download_button(
-                label="📥 下载 CSV",
-                data=df.to_csv(index=False).encode("utf-8-sig"),
-                file_name="清洗后水质数据.csv",
-                mime="text/csv",
-            )
-        with col_xlsx:
-            buf = _io.BytesIO()
-            with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-                df.to_excel(writer, index=False, sheet_name="数据")
-            st.download_button(
-                label="📥 下载 Excel",
-                data=buf.getvalue(),
-                file_name="清洗后水质数据.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            )
 
 
 # ============================================================================
 # 页面：时空特征可视化
 # ============================================================================
+
+def _render_figure_with_download(fig, file_stem: str) -> None:
+    """按对象类型渲染图表，并附对应格式的下载按钮。"""
+    if fig is None:
+        return
+    if is_folium_map(fig):
+        st.components.v1.html(folium_map_to_html(fig), height=580, scrolling=False)
+        st.download_button(
+            label="📥 下载地图（交互式 HTML）",
+            data=folium_map_to_html(fig),
+            file_name=f"{file_stem}.html",
+            mime="text/html",
+        )
+    elif is_plotly_figure(fig):
+        st.plotly_chart(fig, use_container_width=True)
+        st.download_button(
+            label="📥 下载图表（交互式 HTML）",
+            data=figure_to_fullscreen_html(fig),
+            file_name=f"{file_stem}.html",
+            mime="text/html",
+        )
+    else:
+        st.pyplot(fig)
+        import io as _io
+        _buf = _io.BytesIO()
+        fig.savefig(_buf, format="png", dpi=300, bbox_inches="tight", facecolor="white")
+        st.download_button(
+            label="📥 下载图表（高清 PNG）",
+            data=_buf.getvalue(),
+            file_name=f"{file_stem}.png",
+            mime="image/png",
+        )
+
 
 def render_visualization_page() -> None:
     """
@@ -967,7 +1008,7 @@ def render_visualization_page() -> None:
     if df is None:
         st.markdown(
             '<div class="warning-box">⚠️ <b>暂无可用数据。</b>'
-            '请先在「数据导入」页面导入或生成数据。</div>',
+            '请先在「数据导入」页面导入数据。</div>',
             unsafe_allow_html=True,
         )
         return
@@ -977,17 +1018,21 @@ def render_visualization_page() -> None:
 
     col1, col2, col3 = st.columns(3)
     with col1:
-        selected_lakes = st.multiselect(
-            "选择湖泊",
-            options=df["湖泊名称"].unique().tolist(),
-            default=df["湖泊名称"].unique().tolist()[:3],
-        )
+        lake_opts = df["湖泊名称"].unique().tolist()
+        lakes_all = st.checkbox("全选湖泊", value=True, key="lakes_all")
+        if lakes_all:
+            selected_lakes = lake_opts
+            st.multiselect("选择湖泊", options=lake_opts, default=lake_opts, disabled=True)
+        else:
+            selected_lakes = st.multiselect("选择湖泊", options=lake_opts, default=lake_opts[:3])
     with col2:
-        selected_periods = st.multiselect(
-            "选择月份",
-            options=df["监测时段"].unique().tolist() if "监测时段" in df.columns else [],
-            default=df["监测时段"].unique().tolist() if "监测时段" in df.columns else [],
-        )
+        period_opts = df["监测时段"].unique().tolist() if "监测时段" in df.columns else []
+        periods_all = st.checkbox("全选月份", value=True, key="periods_all")
+        if periods_all:
+            selected_periods = period_opts
+            st.multiselect("选择月份", options=period_opts, default=period_opts, disabled=True)
+        else:
+            selected_periods = st.multiselect("选择月份", options=period_opts, default=period_opts)
     with col3:
         all_numeric = df.select_dtypes(include=[np.number]).columns.tolist()
         # 优先选有数据的指标，GSM/2-MIB 全空则跳过
@@ -1015,187 +1060,41 @@ def render_visualization_page() -> None:
         return
 
     st.markdown(
-        f'<div class="info-box">📌 当前筛选结果：<b>{len(filtered_df)}</b> 条记录</div>',
+        f'<div class="info-box">📌 当前筛选结果：<b>{len(filtered_df)}</b> 个样品记录</div>',
         unsafe_allow_html=True,
     )
 
-    # --- 图表类型选择 ---
-    st.markdown('<div class="module-title">可视化图表</div>', unsafe_allow_html=True)
+    # --- 直接展示两种图表：GIS 空间分布地图 + 时间变化趋势折线图 ---
+    odor_options = [c for c in ["2-MIB", "GSM"] if c in filtered_df.columns and not filtered_df[c].isna().all()]
 
-    viz_type = st.selectbox(
-        "请选择可视化类型：",
-        options=[
-            "GIS 空间分布地图",
-            "时间变化趋势折线图",
-            "分组箱线图对比",
-            "相关性热力图",
-            "散点拟合关系图",
-            "多面板驱动因子分析",
-            "柱状图对比",
-            "双 Y 轴对比图",
-        ],
-    )
-
-    fig = None
-
-    if viz_type == "时间变化趋势折线图":
-        fig = plot_temporal_trend(
-            filtered_df,
-            y_col=y_variable,
-            title=f"各湖泊 {y_variable} 的时间变化趋势",
-        )
-
-    elif viz_type == "分组箱线图对比":
-        x_choice = st.selectbox(
-            "X 轴分组变量",
-            options=["监测时段", "湖泊名称"],
-        )
-        hue_choice = st.selectbox(
-            "嵌套分组（色调）",
-            options=["湖泊名称", "监测时段"],
-            index=1 if x_choice == "监测时段" else 0,
-        )
-        fig = plot_boxplot_comparison(
-            filtered_df,
-            x_col=x_choice,
-            y_col=y_variable,
-            hue_col=hue_choice,
-            title=f"不同{x_choice}下 {y_variable} 的浓度分布对比",
-        )
-
-    elif viz_type == "相关性热力图":
-        fig = plot_correlation_heatmap(
-            filtered_df,
-            title=f"各理化指标与嗅味物质相关性热力图",
-        )
-
-    elif viz_type == "散点拟合关系图":
-        x_var = st.selectbox(
-            "X 轴变量（预测因子）",
-            options=[c for c in all_numeric if c != y_variable],
-        )
-        fig = plot_scatter_with_regression(
-            filtered_df,
-            x_col=x_var,
-            y_col=y_variable,
-            title=f"{x_var} 与 {y_variable} 的散点关系图",
-        )
-
-    elif viz_type == "多面板驱动因子分析":
-        predictor_candidates = [c for c in DRIVER_COLUMNS if c in all_numeric and c != y_variable]
-        fig = plot_multi_panel_dashboard(
-            filtered_df,
-            target_col=y_variable,
-            predictor_cols=predictor_candidates,
-            title=f"{y_variable} 与各环境驱动因子的多面板分析",
-        )
-
-    elif viz_type == "柱状图对比":
-        x_choice = st.selectbox("X 轴变量", options=["湖泊名称", "监测时段"])
-        hue_choice = st.selectbox(
-            "嵌套分组",
-            options=["监测时段", "湖泊名称"],
-            index=1 if x_choice == "湖泊名称" else 0,
-        )
-        agg_choice = st.radio(
-            "统计方式",
-            ["均值 ± 标准差（推荐）", "原始值逐点"],
-            horizontal=True,
-        )
-        fig = plot_bar_comparison(
-            filtered_df,
-            x_col=x_choice,
-            y_col=y_variable,
-            hue_col=hue_choice,
-            agg_func="mean" if "均值" in agg_choice else None,
-            title=f"各{x_choice} {y_variable} 浓度对比"
-                  f"{'（均值±SD）' if '均值' in agg_choice else '（原始值）'}",
-        )
-
-    elif viz_type == "GIS 空间分布地图":
-        odor_options = [c for c in ["2-MIB", "GSM"] if c in filtered_df.columns and not filtered_df[c].isna().all()]
-        if not odor_options:
-            st.warning("⚠️ 当前数据中无嗅味物质（2-MIB / GSM）数据，无法按嗅味浓度着色。")
-        else:
-            odor_col = st.selectbox(
-                "嗅味指标（用于气泡大小与颜色分级）",
-                options=odor_options,
-                index=0,
-            )
-            try:
-                fig = plot_gis_map(
-                    filtered_df,
-                    odor_col=odor_col,
-                    title=f"长三角湖库采样断面空间分布与嗅味风险（{odor_col}）",
-                )
-            except ValueError as e:
-                st.warning(f"⚠️ {e}")
-                fig = None
-
-    elif viz_type == "双 Y 轴对比图":
-        non_odor_numeric = [c for c in all_numeric if c not in {"GSM", "2-MIB"}]
-        left_options = non_odor_numeric or all_numeric
-        right_options = all_numeric
-        default_left = "水温" if "水温" in left_options else (left_options[0] if left_options else None)
-        default_right = y_variable if y_variable in right_options else (right_options[0] if right_options else None)
-        left_col = st.selectbox(
-            "左 Y 轴指标（如水温 / 总氮）",
-            options=left_options,
-            index=left_options.index(default_left) if default_left in left_options else 0,
-        )
-        right_col = st.selectbox(
-            "右 Y 轴指标（如 2-MIB / 土臭素）",
-            options=right_options,
-            index=right_options.index(default_right) if default_right in right_options else 0,
-        )
-        x_choice = st.selectbox("X 轴变量", options=["监测时段", "湖泊名称"])
-        fig = plot_dual_axis(
-            filtered_df,
-            x_col=x_choice,
-            left_col=left_col,
-            right_col=right_col,
-        )
-
-    # --- 显示图表（folium / plotly / matplotlib 三分流） ---
-    if fig is not None:
-        if is_folium_map(fig):
-            st.components.v1.html(
-                folium_map_to_html(fig),
-                height=580,
-                scrolling=False,
-            )
-        elif is_plotly_figure(fig):
-            st.plotly_chart(fig, use_container_width=True)
-        else:
-            st.pyplot(fig)
-
-    # --- 图表导出（folium→HTML，matplotlib→PNG，plotly→交互式 HTML） ---
-    if fig is None:
-        pass
-    elif is_folium_map(fig):
-        st.download_button(
-            label="📥 下载地图（交互式 HTML）",
-            data=folium_map_to_html(fig),
-            file_name=f"{viz_type}.html",
-            mime="text/html",
-        )
-    elif is_plotly_figure(fig):
-        st.download_button(
-            label="📥 下载图表（交互式 HTML）",
-            data=figure_to_fullscreen_html(fig),
-            file_name=f"{viz_type}.html",
-            mime="text/html",
-        )
+    st.markdown("#### 🗺️ GIS 空间分布地图")
+    if not odor_options:
+        st.warning("⚠️ 当前数据中无嗅味物质（2-MIB / GSM）数据，无法按嗅味浓度着色。")
     else:
-        import io as _io
-        _buf = _io.BytesIO()
-        fig.savefig(_buf, format="png", dpi=300, bbox_inches="tight", facecolor="white")
-        st.download_button(
-            label="📥 下载图表（高清 PNG）",
-            data=_buf.getvalue(),
-            file_name=f"{viz_type}.png",
-            mime="image/png",
+        odor_col = st.selectbox(
+            "嗅味指标（用于气泡大小与颜色分级）",
+            options=odor_options,
+            index=0,
         )
+        try:
+            fig_gis = plot_gis_map(
+                filtered_df,
+                odor_col=odor_col,
+                title=f"长三角湖库采样断面空间分布与嗅味风险（{odor_col}）",
+            )
+            _render_figure_with_download(fig_gis, file_stem="GIS空间分布地图")
+        except ValueError as e:
+            st.warning(f"⚠️ {e}")
+
+    st.markdown("---")
+
+    st.markdown("#### 📈 时间变化趋势折线图")
+    fig_trend = plot_temporal_trend(
+        filtered_df,
+        y_col=y_variable,
+        title=f"各湖泊 {y_variable} 的时间变化趋势",
+    )
+    _render_figure_with_download(fig_trend, file_stem="时间变化趋势折线图")
 
 
 # ============================================================================
@@ -1216,7 +1115,7 @@ def render_analysis_page() -> None:
     if df is None:
         st.markdown(
             '<div class="warning-box">⚠️ <b>暂无可用数据。</b>'
-            '请先在「数据导入」页面导入或生成数据。</div>',
+            '请先在「数据导入」页面导入数据。</div>',
             unsafe_allow_html=True,
         )
         return
@@ -1230,6 +1129,7 @@ def render_analysis_page() -> None:
             "随机森林特征重要性排序",
             "交叉验证模型评估",
             "方差分析（ANOVA）",
+            "分湖分析（湖间差异）",
         ],
     )
 
@@ -1260,26 +1160,30 @@ def render_analysis_page() -> None:
                     corr_df = run_correlation_analysis(
                         df, target_cols=target, predictor_cols=driver_cols, method=method,
                     )
-                st.markdown(
-                    f'<div class="success-box">✅ 分析完成！共计算 <b>{len(corr_df)}</b> 对变量关系。</div>',
-                    unsafe_allow_html=True,
-                )
+                st.session_state["corr_df"] = corr_df
 
-                # 显著性筛选
-                sig_only = st.checkbox("仅显示显著相关的结果", value=False)
-                if sig_only:
-                    corr_df = corr_df[corr_df["显著性"] != "不显著"]
+        # 结果保存在 session_state 中，勾选“仅显示显著相关”触发重跑时不会丢失
+        if "corr_df" in st.session_state:
+            corr_df = st.session_state["corr_df"]
+            st.markdown(
+                f'<div class="success-box">✅ 分析完成！共计算 <b>{len(corr_df)}</b> 对变量关系。</div>',
+                unsafe_allow_html=True,
+            )
 
-                st.dataframe(corr_df, use_container_width=True)
+            # 显著性筛选
+            sig_only = st.checkbox("仅显示显著相关的结果", value=False, key="sig_only")
+            corr_display = corr_df[corr_df["显著性"] != "不显著"] if sig_only else corr_df
 
-                # 下载结果
-                csv_data = corr_df.to_csv(index=False).encode("utf-8-sig")
-                st.download_button(
-                    label="📥 下载相关性分析结果（CSV）",
-                    data=csv_data,
-                    file_name="相关性分析结果.csv",
-                    mime="text/csv",
-                )
+            st.dataframe(corr_display, use_container_width=True)
+
+            # 下载结果（下载当前显示的结果）
+            csv_data = corr_display.to_csv(index=False).encode("utf-8-sig")
+            st.download_button(
+                label="📥 下载相关性分析结果（CSV）",
+                data=csv_data,
+                file_name="相关性分析结果.csv",
+                mime="text/csv",
+            )
 
     elif analysis_type == "多元线性回归建模":
         st.markdown('<div class="module-title">多元线性回归建模</div>', unsafe_allow_html=True)
@@ -1289,45 +1193,63 @@ def render_analysis_page() -> None:
 
         all_num = df.select_dtypes(include=[np.number]).columns.tolist()
         predictor_options = [c for c in DRIVER_COLUMNS if c in all_num]
-        predictor_cols = st.multiselect(
-            "选择预测变量（环境因子）",
-            options=predictor_options,
-            default=predictor_options[:min(6, len(predictor_options))],
-        )
+
+        auto_select = st.checkbox("自动筛选显著驱动因子（相关性 p<0.05）", value=True, key="reg_auto")
+        if auto_select:
+            predictor_cols, significant = select_significant_features(df, target_col, predictor_options)
+            if len(significant) >= 2:
+                st.caption(f"已自动筛选出 {len(predictor_cols)} 个显著因子：{'、'.join(predictor_cols)}")
+            else:
+                st.warning(f"⚠️ 未找到足够显著相关（p<0.05）的因子，已回退为相关性最高的 {len(predictor_cols)} 个：{'、'.join(predictor_cols)}（这些因子并不显著）")
+        else:
+            predictors_all = st.checkbox("全选驱动因子", value=True, key="pred_all")
+            if predictors_all:
+                predictor_cols = predictor_options
+                st.multiselect("选择驱动因子", options=predictor_options, default=predictor_options, disabled=True)
+            else:
+                predictor_cols = st.multiselect(
+                    "选择驱动因子",
+                    options=predictor_options,
+                    default=predictor_options[:min(6, len(predictor_options))],
+                )
 
         test_size = st.slider("测试集比例", 0.1, 0.4, 0.2, 0.05)
+        alpha = st.slider("岭回归正则化强度 α（越大越抑制过拟合）", 0.1, 10.0, 1.0, 0.1)
 
         if st.button("📈 构建回归模型", type="primary"):
             if len(predictor_cols) < 2:
-                st.warning("⚠️ 请至少选择 2 个预测变量。")
+                st.warning("⚠️ 请至少选择 2 个驱动因子。")
             else:
-                with st.spinner("正在训练模型..."):
+                with st.spinner("正在训练岭回归模型..."):
                     result = build_linear_regression_model(
                         df, target_col=target_col, predictor_cols=predictor_cols,
-                        test_size=test_size,
+                        test_size=test_size, alpha=alpha,
                     )
-                    st.session_state["trained_model"] = result["模型对象"]
-                    st.session_state["scaler"] = result["标准化器"]
+                st.session_state["trained_model"] = result["模型对象"]
+                st.session_state["scaler"] = result["标准化器"]
+                st.session_state["reg_result"] = result
 
-                # 展示结果
-                col1, col2, col3 = st.columns(3)
-                with col1:
-                    st.metric("训练集 R²", f"{result['训练集_R2']:.4f}")
-                with col2:
-                    st.metric("测试集 R²", f"{result['测试集_R2']:.4f}")
-                with col3:
-                    st.metric("测试集 RMSE", f"{result['测试集_RMSE']:.4f}")
+        # 结果展示：保存在 session_state 中，调整滑块/勾选后不会消失
+        if "reg_result" in st.session_state:
+            result = st.session_state["reg_result"]
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                st.metric("训练集 R²", f"{result['训练集_R2']:.4f}")
+            with col2:
+                st.metric("测试集 R²", f"{result['测试集_R2']:.4f}")
+            with col3:
+                st.metric("测试集 RMSE", f"{result['测试集_RMSE']:.4f}")
 
-                st.markdown("**回归系数排序（按绝对值）：**")
-                coef_data = []
-                for name, val in result["系数排序"]:
-                    direction = "↑ 正驱动" if val > 0 else "↓ 负驱动"
-                    coef_data.append({
-                        "变量": name,
-                        "回归系数": val,
-                        "驱动方向": direction,
-                    })
-                st.dataframe(pd.DataFrame(coef_data), use_container_width=True)
+            st.markdown("**回归系数排序（按绝对值）：**")
+            coef_data = []
+            for name, val in result["系数排序"]:
+                direction = "↑ 正驱动" if val > 0 else "↓ 负驱动"
+                coef_data.append({
+                    "变量": name,
+                    "回归系数": val,
+                    "驱动方向": direction,
+                })
+            st.dataframe(pd.DataFrame(coef_data), use_container_width=True)
 
     elif analysis_type == "随机森林特征重要性排序":
         st.markdown('<div class="module-title">随机森林特征重要性排序</div>', unsafe_allow_html=True)
@@ -1335,46 +1257,56 @@ def render_analysis_page() -> None:
         target_col = st.selectbox("选择目标变量", options=["GSM", "2-MIB"])
         all_num = df.select_dtypes(include=[np.number]).columns.tolist()
         driver_opts = [c for c in DRIVER_COLUMNS if c in all_num]
-        predictor_cols = st.multiselect(
-            "选择预测变量",
-            options=driver_opts,
-            default=driver_opts[:min(6, len(driver_opts))],
-        )
+        rf_all = st.checkbox("全选驱动因子", value=True, key="rf_all")
+        if rf_all:
+            predictor_cols = driver_opts
+            st.multiselect("选择驱动因子", options=driver_opts, default=driver_opts, disabled=True)
+        else:
+            predictor_cols = st.multiselect(
+                "选择驱动因子",
+                options=driver_opts,
+                default=driver_opts[:min(6, len(driver_opts))],
+            )
         n_trees = st.slider("决策树数量", 50, 500, 100, 50)
         st.caption(f"当前决策树数量：**{n_trees}** 棵")
 
         if st.button("🌲 分析特征重要性", type="primary"):
             if len(predictor_cols) < 2:
-                st.warning("⚠️ 请至少选择 2 个预测变量。")
+                st.warning("⚠️ 请至少选择 2 个驱动因子。")
             else:
                 with st.spinner("正在训练随机森林模型..."):
                     importance_df = analyze_feature_importance_rf(
                         df, target_col=target_col,
                         predictor_cols=predictor_cols, n_estimators=n_trees,
                     )
-                st.dataframe(importance_df, use_container_width=True)
+                st.session_state["rf_importance"] = importance_df
 
-                # 简易柱状图
-                fig, ax = plt.subplots(figsize=(8, 4))
-                colors = plt.cm.Reds_r(
-                    np.linspace(0.3, 0.9, len(importance_df))
-                )
-                ax.barh(
-                    importance_df["特征名称"],
-                    importance_df["重要性得分"],
-                    color=colors,
-                    edgecolor="white",
-                )
-                ax.set_xlabel("重要性得分", fontsize=11)
-                ax.set_title(
-                    f"各环境因子对 {target_col} 的重要性排序（随机森林）",
-                    fontsize=13,
-                    fontweight="bold",
-                )
-                ax.invert_yaxis()
-                ax.grid(True, alpha=0.3, axis="x", linestyle="--")
-                plt.tight_layout()
-                st.pyplot(fig)
+        # 结果展示：保存在 session_state 中，调整滑块/勾选后不会消失
+        if "rf_importance" in st.session_state:
+            importance_df = st.session_state["rf_importance"]
+            st.dataframe(importance_df, use_container_width=True)
+
+            # 简易柱状图
+            fig, ax = plt.subplots(figsize=(8, 4))
+            colors = plt.cm.Reds_r(
+                np.linspace(0.3, 0.9, len(importance_df))
+            )
+            ax.barh(
+                importance_df["特征名称"],
+                importance_df["重要性得分"],
+                color=colors,
+                edgecolor="white",
+            )
+            ax.set_xlabel("重要性得分", fontsize=11)
+            ax.set_title(
+                f"各环境因子对 {target_col} 的重要性排序（随机森林）",
+                fontsize=13,
+                fontweight="bold",
+            )
+            ax.invert_yaxis()
+            ax.grid(True, alpha=0.3, axis="x", linestyle="--")
+            plt.tight_layout()
+            st.pyplot(fig)
 
     elif analysis_type == "交叉验证模型评估":
         st.markdown('<div class="module-title">交叉验证模型评估</div>', unsafe_allow_html=True)
@@ -1382,32 +1314,55 @@ def render_analysis_page() -> None:
         target_col = st.selectbox("选择目标变量", options=["GSM", "2-MIB"])
         all_num = df.select_dtypes(include=[np.number]).columns.tolist()
         driver_opts = [c for c in DRIVER_COLUMNS if c in all_num]
-        predictor_cols = st.multiselect(
-            "选择预测变量",
-            options=driver_opts,
-            default=driver_opts[:min(5, len(driver_opts))],
-        )
+
+        auto_select = st.checkbox("自动筛选显著驱动因子（相关性 p<0.05）", value=True, key="cv_auto")
+        if auto_select:
+            predictor_cols, significant = select_significant_features(df, target_col, driver_opts)
+            if len(significant) >= 2:
+                st.caption(f"已自动筛选出 {len(predictor_cols)} 个显著因子：{'、'.join(predictor_cols)}")
+            else:
+                st.warning(f"⚠️ 未找到足够显著相关（p<0.05）的因子，已回退为相关性最高的 {len(predictor_cols)} 个：{'、'.join(predictor_cols)}（这些因子并不显著）")
+        else:
+            cv_all = st.checkbox("全选驱动因子", value=True, key="cv_all")
+            if cv_all:
+                predictor_cols = driver_opts
+                st.multiselect("选择驱动因子", options=driver_opts, default=driver_opts, disabled=True)
+            else:
+                predictor_cols = st.multiselect(
+                    "选择驱动因子",
+                    options=driver_opts,
+                    default=driver_opts[:min(5, len(driver_opts))],
+                )
+
         cv_folds = st.slider("交叉验证折数", 3, 10, 5)
+        alpha = st.slider("岭回归正则化强度 α（越大越抑制过拟合）", 0.1, 10.0, 1.0, 0.1)
 
         if st.button("📉 执行交叉验证", type="primary"):
             if len(predictor_cols) < 2:
-                st.warning("⚠️ 请至少选择 2 个预测变量。")
+                st.warning("⚠️ 请至少选择 2 个驱动因子。")
             else:
                 with st.spinner("正在执行交叉验证..."):
                     cv_result = evaluate_model_cv(
                         df, target_col=target_col,
-                        predictor_cols=predictor_cols, cv_folds=cv_folds,
+                        predictor_cols=predictor_cols, cv_folds=cv_folds, alpha=alpha,
                     )
-                st.metric("平均 R²", f"{cv_result['平均R2']:.4f}")
-                st.metric("R² 标准差", f"{cv_result['R2标准差']:.4f}")
+                st.session_state["cv_result"] = cv_result
+                st.session_state["cv_folds"] = cv_folds
 
-                st.markdown("**各折详细结果：**")
-                fold_data = pd.DataFrame({
-                    "折次": list(range(1, cv_folds + 1)),
-                    "R²": cv_result["各折R2得分"],
-                    "RMSE": cv_result["各折RMSE"],
-                })
-                st.dataframe(fold_data, use_container_width=True)
+        # 结果展示：保存在 session_state 中，调整滑块/勾选后不会消失
+        if "cv_result" in st.session_state:
+            cv_result = st.session_state["cv_result"]
+            cv_folds = st.session_state["cv_folds"]
+            st.metric("平均 R²", f"{cv_result['平均R2']:.4f}")
+            st.metric("R² 标准差", f"{cv_result['R2标准差']:.4f}")
+
+            st.markdown("**各折详细结果：**")
+            fold_data = pd.DataFrame({
+                "折次": list(range(1, cv_folds + 1)),
+                "R²": cv_result["各折R2得分"],
+                "RMSE": cv_result["各折RMSE"],
+            })
+            st.dataframe(fold_data, use_container_width=True)
 
     elif analysis_type == "方差分析（ANOVA）":
         st.markdown('<div class="module-title">方差分析（ANOVA）</div>', unsafe_allow_html=True)
@@ -1424,7 +1379,11 @@ def render_analysis_page() -> None:
         if st.button("📋 执行方差分析", type="primary"):
             with st.spinner("正在执行方差分析..."):
                 anova_result = run_anova_analysis(df, value_col=value_col, group_col=group_col)
+            st.session_state["anova_result"] = anova_result
 
+        # 结果展示：保存在 session_state 中，调整选择后不会消失
+        if "anova_result" in st.session_state:
+            anova_result = st.session_state["anova_result"]
             col1, col2 = st.columns(2)
             with col1:
                 st.markdown("**🔹 单因素 ANOVA 结果**")
@@ -1436,6 +1395,17 @@ def render_analysis_page() -> None:
                 st.metric("H 统计量", f"{anova_result['KruskalWallis_H统计量']:.4f}")
                 st.metric("p 值", f"{anova_result['KruskalWallis_p值']:.6f}")
                 st.metric("显著性", anova_result["KruskalWallis显著性"])
+
+            excluded = anova_result.get("剔除分组", [])
+            if excluded:
+                excl_txt = "、".join(
+                    f"{g['分组']}（有效样本 {g['有效样本量']}）" for g in excluded
+                )
+                st.markdown(
+                    f'<div class="warning-box">⚠️ 以下分组有效样本量不足 3，已剔除、不参与检验：'
+                    f'<b>{excl_txt}</b></div>',
+                    unsafe_allow_html=True,
+                )
 
             st.markdown("**各分组描述统计：**")
             stats_data = []
@@ -1449,6 +1419,151 @@ def render_analysis_page() -> None:
                     "最大值": stats["最大值"],
                 })
             st.dataframe(pd.DataFrame(stats_data), use_container_width=True)
+
+    elif analysis_type == "分湖分析（湖间差异）":
+        st.markdown('<div class="module-title">分湖分析（湖间差异）</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="info-box">'
+            '将数据按湖泊拆分，分别考察各湖内嗅味物质与环境因子的关系，'
+            '用于揭示「同一因子在不同湖泊作用可能不同」的湖间差异。'
+            '样本量少的湖泊结果仅作描述性参考。</div>',
+            unsafe_allow_html=True,
+        )
+
+        lake_names = sorted(df["湖泊名称"].dropna().unique().tolist())
+        driver_cols = [c for c in DRIVER_COLUMNS if c in df.columns]
+        target_col = st.selectbox("选择目标变量（嗅味物质）", options=["GSM", "2-MIB"])
+
+        lake_counts = {
+            lk: int(df.loc[df["湖泊名称"] == lk, target_col].notna().sum())
+            for lk in lake_names
+        }
+        st.caption(
+            "各湖有效样本量（" + target_col + " 非空）："
+            + "　".join(f"{lk} {lake_counts[lk]} 条" for lk in lake_names)
+        )
+
+        # ---------- ① 分湖相关性热力图 ----------
+        st.markdown("#### ① 分湖相关性热力图")
+        st.caption("每个格子为该湖内「目标变量 × 驱动因子」的 Pearson 相关系数 r；★ 表示 p<0.05。")
+
+        corr_matrix = pd.DataFrame(index=driver_cols, columns=lake_names, dtype=float)
+        sig_matrix = pd.DataFrame(index=driver_cols, columns=lake_names, dtype=bool)
+        for lk in lake_names:
+            cdf = run_correlation_analysis(
+                df[df["湖泊名称"] == lk],
+                target_cols=[target_col], predictor_cols=driver_cols, method="pearson",
+            )
+            for _, row in cdf.iterrows():
+                drv = row["驱动因子"]
+                corr_matrix.loc[drv, lk] = row["相关系数"]
+                sig_matrix.loc[drv, lk] = row["显著性"] in ("*", "**", "***")
+
+        corr_matrix["_abs_mean"] = corr_matrix.abs().mean(axis=1)
+        corr_matrix = corr_matrix.sort_values("_abs_mean", ascending=False).drop(columns="_abs_mean")
+        sig_matrix = sig_matrix.loc[corr_matrix.index]
+
+        fig, ax = plt.subplots(
+            figsize=(max(6, 1.7 * len(lake_names)), max(4.5, 0.55 * len(corr_matrix)))
+        )
+        im = ax.imshow(corr_matrix.values, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
+        ax.set_xticks(range(len(lake_names))); ax.set_xticklabels(lake_names)
+        ax.set_yticks(range(len(corr_matrix))); ax.set_yticklabels(corr_matrix.index)
+        for i in range(len(corr_matrix)):
+            for j in range(len(lake_names)):
+                v = corr_matrix.values[i, j]
+                if pd.isna(v):
+                    ax.text(j, i, "—", ha="center", va="center", fontsize=9, color="#475569")
+                else:
+                    star = "★" if sig_matrix.values[i, j] else ""
+                    ax.text(j, i, f"{v:.2f}{star}", ha="center", va="center", fontsize=9)
+        ax.set_title(f"各湖 {target_col} 与驱动因子的 Pearson 相关系数（★ p<0.05）", fontsize=12)
+        cbar = plt.colorbar(im, ax=ax)
+        cbar.set_label("r")
+        plt.tight_layout()
+        st.pyplot(fig)
+
+        # ---------- ② 分湖单因子散点与拟合 ----------
+        st.markdown("#### ② 分湖单因子散点与拟合")
+        driver_choice = st.selectbox("选择驱动因子（X 轴）", options=driver_cols)
+
+        from scipy.stats import pearsonr as _pearsonr
+        n_lakes = len(lake_names)
+        ncols = 3
+        nrows = int(np.ceil(n_lakes / ncols))
+        fig2, axes = plt.subplots(nrows, ncols, figsize=(4.2 * ncols, 3.2 * nrows))
+        if n_lakes == 1:
+            axes = [axes]
+        else:
+            axes = np.array(axes).reshape(-1).tolist()
+        for i, lk in enumerate(lake_names):
+            ax = axes[i]
+            sub = df[df["湖泊名称"] == lk][[target_col, driver_choice]].dropna()
+            if len(sub) >= 3:
+                x = sub[driver_choice].astype(float)
+                y = sub[target_col].astype(float)
+                r, p = _pearsonr(x, y)
+                ax.scatter(x, y, s=28, alpha=0.8, color="#0e7490")
+                if x.nunique() > 1:
+                    k, b = np.polyfit(x, y, 1)
+                    xs = np.linspace(x.min(), x.max(), 50)
+                    ax.plot(xs, k * xs + b, color="#16425b", lw=1.5)
+                ax.set_title(f"{lk}（n={len(sub)}）", fontsize=10)
+                ax.set_xlabel(driver_choice, fontsize=8)
+                ax.set_ylabel(target_col, fontsize=8)
+                ax.text(0.03, 0.97, f"r={r:.2f}  p={p:.3f}",
+                        transform=ax.transAxes, fontsize=8, va="top",
+                        bbox=dict(boxstyle="round,pad=0.3", fc="#f2f8f7", ec="none", alpha=0.9))
+            else:
+                ax.text(0.5, 0.5, f"{lk}\n有效样本不足", ha="center", va="center",
+                        transform=ax.transAxes, fontsize=9, color="#94a3b8")
+                ax.set_xticks([]); ax.set_yticks([])
+            ax.tick_params(labelsize=8)
+        for j in range(n_lakes, len(axes)):
+            axes[j].axis("off")
+        plt.tight_layout()
+        st.pyplot(fig2)
+
+        # ---------- ③ 分湖回归建模（仅样本足够的湖） ----------
+        st.markdown("#### ③ 分湖回归建模（仅样本足够的湖）")
+        MIN_N = 12
+        eligible = [lk for lk in lake_names if lake_counts[lk] >= MIN_N]
+        too_small = [lk for lk in lake_names if lk not in eligible]
+        if too_small:
+            st.markdown(
+                f'<div class="warning-box">⚠️ 以下湖泊有效样本量不足 <b>{MIN_N}</b>，'
+                f'不足以建立可靠回归模型，已跳过：<b>{"、".join(too_small)}</b>。'
+                f'可参考上方分湖相关性热力图与散点图。</div>',
+                unsafe_allow_html=True,
+            )
+        if not eligible:
+            st.info("当前数据没有样本量足够的湖泊可进行回归建模。")
+        else:
+            model_rows = []
+            for lk in eligible:
+                sub = df[df["湖泊名称"] == lk]
+                sig, _ = select_significant_features(sub, target_col, driver_cols, min_features=2)
+                try:
+                    res = build_linear_regression_model(
+                        sub, target_col=target_col, predictor_cols=sig,
+                        test_size=0.3, alpha=1.0,
+                    )
+                    model_rows.append({
+                        "湖泊": lk,
+                        "样本量": lake_counts[lk],
+                        "选用因子": "、".join(sig),
+                        "训练集R²": round(res["训练集_R2"], 3),
+                        "测试集R²": round(res["测试集_R2"], 3),
+                    })
+                except Exception:
+                    model_rows.append({
+                        "湖泊": lk,
+                        "样本量": lake_counts[lk],
+                        "选用因子": "、".join(sig),
+                        "训练集R²": np.nan,
+                        "测试集R²": np.nan,
+                    })
+            st.dataframe(pd.DataFrame(model_rows), use_container_width=True)
 
 
 # ============================================================================
@@ -1535,7 +1650,7 @@ def render_risk_warning_page() -> None:
 
     if df is None:
         st.markdown(
-            '<div class="warning-box">请先在「数据导入」页面导入或生成数据。</div>',
+            '<div class="warning-box">请先在「数据导入」页面导入数据。</div>',
             unsafe_allow_html=True,
         )
         return
@@ -1555,6 +1670,18 @@ def render_risk_warning_page() -> None:
             unsafe_allow_html=True,
         )
         return
+
+    # --- 分级标准与可信度说明（始终可见，便于追溯标准来源、回答"标准可不可靠"） ---
+    st.markdown('<div class="module-title">📐 分级标准与可信度</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="info-box">'
+        f'<b>核心依据：</b>{RISK_STANDARD_SOURCE["核心依据"]}<br>'
+        f'<b>分级方式：</b>{RISK_STANDARD_SOURCE["分级方式"]}<br>'
+        f'<b>可信度：</b>{RISK_STANDARD_SOURCE["可信度"]}<br>'
+        f'<b>适用声明：</b>{RISK_STANDARD_SOURCE["适用声明"]}'
+        '</div>',
+        unsafe_allow_html=True,
+    )
 
     # --- 参数输入区域 ---
     col1, col2, col3 = st.columns(3)
@@ -1738,10 +1865,13 @@ def render_risk_warning_page() -> None:
             st.dataframe(params_df, use_container_width=True)
 
         # 嗅味风险等级说明
-        with st.expander("📖 嗅味风险等级划分标准"):
+        with st.expander("📖 嗅味风险等级划分标准（完整依据）"):
             st.markdown(
                 '<p style="color:#666;font-size:0.85rem;">'
-                '每个风险等级均对应明确的嗅味物质浓度区间与典型水质指标特征，'
+                f'<b>感官阈值：</b>{RISK_STANDARD_SOURCE["感官阈值"]}<br>'
+                f'<b>富营养化分级：</b>{RISK_STANDARD_SOURCE["富营养化分级"]}<br>'
+                f'<b>可信度：</b>{RISK_STANDARD_SOURCE["可信度"]}<br>'
+                '以下每个风险等级均对应明确的嗅味物质浓度区间与典型水质指标特征，'
                 '便于对照判断风险由哪项数据偏高/偏低引起。</p>',
                 unsafe_allow_html=True,
             )
@@ -1785,8 +1915,8 @@ def main() -> None:
             """
             <div class="sidebar-brand">
             <div class="sidebar-brand-icon"></div>
-            <p class="sidebar-brand-title">嗅味污染分析平台</p>
-            <p class="sidebar-brand-sub">Lake Odor Analysis Platform</p>
+            <p class="sidebar-brand-title">湖库水体嗅味污染监测-预警平台</p>
+            <p class="sidebar-brand-sub">Lake Odor Monitoring & Early-warning Platform</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -1824,7 +1954,7 @@ def main() -> None:
         # 侧边栏底部信息（固定在底部）
         st.markdown(
             '<p class="sidebar-footer">'
-            '© 2026 湖库水体嗅味污染<br>多维分析平台<br>'
+            '© 2026 湖库水体嗅味污染<br>监测-预警平台<br>'
             '基于实测数据的溯源解析</p>',
             unsafe_allow_html=True,
         )
